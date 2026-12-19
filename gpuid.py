@@ -28,16 +28,24 @@ def philox(c0, c1, c2, c3, k0, k1):
     return c0, c1, c2, c3
 
 
+def _bf16(x):
+    u = np.asarray(x, np.float32).view(np.uint32)
+    return ((u + ((u >> 16) & 1) + np.uint32(0x7FFF)) & np.uint32(0xFFFF0000)).view(np.float32)
+
+
 def draw(pos, G, seed, offset=0, dist="normal"):
     p, G = np.asarray(pos, np.uint64), np.uint64(G)
     t, lane = p % G, ((p // G) % np.uint64(4)).astype(np.int64)
     call = np.uint64(offset // 4) + p // (np.uint64(4) * G)
     w = np.stack(philox(call & LO, call >> S, t & LO, t >> S, seed, seed >> 32)).astype(np.float64)
     i, inv = np.arange(p.size), np.float32(2.0 ** -32)
-    if dist == "trunc_normal":  # uniform_ then erfinv, with the bounds as bf16 rounds them
+    if dist == "trunc_normal":  # uniform_ then erfinv, matching CUDA bf16 round + wrap-to-from
         from scipy.special import erfinv
-        u = w[lane, i].astype(np.float32) * inv + inv / np.float32(2)
-        return erfinv(u.astype(np.float64) * 1.9921875 - 0.99609375)
+        u = w[lane, i].astype(np.float32) * inv
+        hi = np.float32(0.99609375)
+        x = _bf16(u * (hi + hi) - hi)
+        x = np.where(x >= hi, -hi, x)
+        return _bf16(erfinv(x.astype(np.float64)).astype(np.float32)).astype(np.float64)
     # curand_normal4: Box-Muller on words (0,1) and (2,3), sin on even lanes and cos on odd
     x = w[np.where(lane < 2, 0, 2), i].astype(np.float32)
     y = w[np.where(lane < 2, 1, 3), i].astype(np.float32)
